@@ -400,3 +400,355 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = AutomatedTestRunnerGUI(root)
     root.mainloop()
+####################################################################################################################################################
+
+# pip install customtkinter pandas openpyxl uiautomator pillow
+
+import os
+import sys
+import time
+import threading
+from datetime import datetime
+import tkinter as tk
+from tkinter import messagebox, filedialog
+import customtkinter as ctk
+from PIL import Image
+import pandas as pd
+from uiautomator import device
+
+# ----------------------------------------------------------------------
+# TRY IMPORTING TARGET TEST MODULES (Fallback handled safely if missing)
+# ----------------------------------------------------------------------
+try:
+    from AutomatedTestCases import testcase
+    from DMAutomatedTest.DMTestCases import *
+    from DMAutomatedTest.DMHelper import DMConstants
+except ImportError:
+    # Safe fallback so GUI can still launch and be tested visually
+    class DMConstants:
+        EXECUTION_LOGS = "./logs"
+
+# ----------------------------------------------------------------------
+# CUSTOM LOGGER
+# ----------------------------------------------------------------------
+class Logger(object):
+    def __init__(self, file_path, filename):
+        self.terminal = sys.stdout
+        if not os.path.isdir(file_path):
+            os.makedirs(file_path, exist_ok=True)
+        file_path = os.path.abspath(os.path.join(file_path, filename))
+        self.log = open(file_path, "a", encoding='utf8')
+
+    def write(self, message):
+        self.terminal.write(message)
+        self.log.write(message)
+        self.log.flush()
+
+    def flush(self):
+        self.log.flush()
+        self.terminal.flush()
+
+# ----------------------------------------------------------------------
+# CORE AUTOMATION TEST RUNNER
+# ----------------------------------------------------------------------
+class TestRunner:
+    script_mapping = {
+        'SANITY': 'TestCases_DMSANITY',
+        'CTR': 'TestCases_DMCTR',
+        'FRM': 'TestCases_DMFRM',
+        'GGP_S': 'TestCases_DMGGP_S',
+        'GGP_F': 'TestCases_DMGGP_F',
+        'GPN': 'TestCases_DMGPN',
+        'PDT': 'TestCases_DMPDT',
+        'PFD': 'TestCases_DMPFD',
+        'TSK': 'TestCases_DMTSK',
+        'SHP': 'TestCases_DMSHP',
+        'PRODUCT': 'TestCases_DMPRODUCT',
+        'APD': 'TestCases_DMTSK',
+        'OPT': 'TestCases_DMOPT',
+        'AIR_CART_AFTER_SANITY': 'TestCases_DMAIRCART_AFTER_SANITY',
+        'SST': 'TestCases_DMSystem_SANITY',
+        'DFT': 'TestCases_DMDEFECTS',
+        'STRESS': 'TestCases_DMApplication_STRESS',
+        'AGDNA': 'TestCases_DMAGDNA'
+    }
+
+    def __init__(self, test_suite_excel: str):
+        self.test_suite_excel = os.path.abspath(test_suite_excel)
+        self.build_details_columns = ['Build Key', 'Value']
+        self.module_details_columns = ['Script Name', 'Execute']
+        self.script_path = os.path.abspath(os.path.dirname(__file__))
+        self.passed = 0
+        self.failed = 0
+        self.total = 0
+        self.not_found = 0
+
+    def get_build_number(self):
+        try:
+            os.system('adb shell input tap 990 45')
+            device(resourceId='com.cnh.android.cardmanager:id/tab_menu_1').click()
+            system_build = device(resourceId='com.cnh.android.cardmanager:id/card_description')
+            if system_build.exists:
+                return system_build.info['text']
+        except Exception as e:
+            print(f"[TestRunner] > Warning fetching ADB build: {e}")
+            return None
+
+    def extract_data_excel(self) -> tuple:
+        print("[TestRunner] > Reading Excel file")
+        excel_raw_data = pd.read_excel(self.test_suite_excel, sheet_name='Modules', engine='openpyxl').fillna('NA')
+        separate_config_table_index = list(excel_raw_data['Details']).index('Script Name')
+
+        build_details = excel_raw_data.iloc[0:separate_config_table_index - 1, :2]
+        module_details = excel_raw_data.iloc[(separate_config_table_index - 1) + 2:, :2]
+
+        build_details.columns = self.build_details_columns
+        module_details.columns = self.module_details_columns
+
+        build_details = build_details.to_dict(orient='records')
+        module_details = module_details.to_dict(orient='records')
+        print("[TestRunner] > Fetch Details from Excel file")
+        return build_details, module_details
+
+    def get_test_cases(self, test_module: str, is_selected: bool = True) -> list:
+        print(f"[TestRunner] > Reading Test Cases for Module : {test_module}")
+        selected_test_cases_data = pd.read_excel(self.test_suite_excel, sheet_name=test_module)
+        if is_selected:
+            script_filter = selected_test_cases_data.loc[selected_test_cases_data['Execute'] == "YES"]
+        else:
+            script_filter = selected_test_cases_data
+        
+        return script_filter['Test Case Name'].tolist()
+
+    def start_execution(self) -> bool:
+        start_time = time.time()
+        try:
+            build_details, module_details = self.extract_data_excel()
+            build_number = self.get_build_number()
+            if build_number is None:
+                build_number = build_details[0]['Value']
+            print(f'[TestRunner] > Software Build [{build_number}]')
+            tester_name = build_details[1]['Value']
+            execution_log_time = datetime.now().strftime('%y-%m-%d-%H-%M')
+            
+            sys.stdout = Logger(
+                file_path=DMConstants.EXECUTION_LOGS, 
+                filename=f'{execution_log_time}_stdout_logs.txt'
+            )
+
+            for item in module_details:
+                script_name = item['Script Name']
+                execution_type = item['Execute']
+                if str(execution_type).lower() == 'none':
+                    continue
+                test_module = self.script_mapping.get(script_name, None)
+                if test_module is not None:
+                    test_list = []
+                    if str(execution_type).lower() == 'selective':
+                        test_list = self.get_test_cases(script_name)
+                    elif str(execution_type).lower() == 'all':
+                        test_list = self.get_test_cases(script_name, is_selected=False)
+                    
+                    print(f'[TestRunner] > Test Cases Found {test_module} : {len(test_list)}')
+                    logger = testcase.logger(tester_name, build_number, test_module)
+                    module_start = time.time()
+                    
+                    for test_id in test_list:
+                        print(f' {test_id} '.center(100, '#'))
+                        try:
+                            self.total += 1
+                            testcase_selected = eval(f'{test_module}.{test_id}()')
+                            print(f'[TestRunner] > Test case Running {test_module}::{test_id}')
+                            logger.start_logging_new_run(start_time=module_start, run_number=0, test_case_name=test_id)
+                            status = testcase.testcase_runner(testcase_selected, run_num=0, given_logger=logger)
+                            
+                            if status:
+                                self.passed += 1
+                                capture_logs = False
+                            else:
+                                self.failed += 1
+                                capture_logs = True
+                            
+                            logger.end_current_run_logging(run_number=0, test_case_name=test_id, capture_logs=capture_logs)
+                        except (NameError, AttributeError) as not_found:
+                            print(f'[TestRunner] > Test Case not found : {str(not_found)}')
+                            self.not_found += 1
+                        except Exception as E:
+                            self.failed += 1
+                            print(f'[TestRunner] > Test case Failed : {str(E)}')
+                            logger.end_current_run_logging(run_number=0, test_case_name=test_id, capture_logs=True)
+                else:
+                    print(f'[TestRunner] > Module Not Found : {test_module}')
+            
+            os.system('adb kill-server')
+            print('[TestRunner] > Creating HTML Report...')
+            logger.fs_fancy_report("DM")
+            print('[TestRunner] > Successfully created HTML Report')
+            print(' Execution Status '.center(100, '='))
+            print(f' Total: {self.total} | Passed: {self.passed} | Failed: {self.failed} | Skipped: {self.not_found} '.center(100, '='))
+            end_time = time.strftime('%H Hours, %M Min, %S Sec', time.gmtime(time.time() - start_time))
+            print(f' Total Execution Time : {end_time} '.center(100, '='))
+            return True
+        except Exception as e:
+            print(f"[TestRunner] > Fatal execution error: {e}")
+            return False
+
+
+# ----------------------------------------------------------------------
+# CUSTOMTKINTER PROFESSIONAL GUI
+# ----------------------------------------------------------------------
+COMPANY_NAME = "CNH INDUSTRIAL"
+TOOL_NAME = "DM Test Automation Suite"
+COPYRIGHT = "© 2026 CNH Industrial | All rights reserved."
+
+ctk.set_appearance_mode("System")
+ctk.set_default_color_theme("blue")
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{TOOL_NAME} - GUI")
+        self.geometry("350x420")
+        self.resizable(False, False)
+
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        self.excel_path = None
+
+        # --- 1. HEADER ---
+        self.header = ctk.CTkFrame(self, fg_color="#90EE90", corner_radius=0)
+        self.header.grid(row=0, column=0, sticky="ew")
+
+        try:
+            logo_image = ctk.CTkImage(
+                light_image=Image.open("JCI.png"),
+                dark_image=Image.open("JCI.png"),
+                size=(40, 40)
+            )
+            self.logo_label = ctk.CTkLabel(self.header, image=logo_image, text="")
+        except Exception:
+            self.logo_label = ctk.CTkLabel(self.header, text="[LOGO]", font=("Arial", 14, "bold"), text_color="black")
+        self.logo_label.pack(side="left", padx=20, pady=15)
+
+        self.company_label = ctk.CTkLabel(
+            self.header, 
+            text=f"{COMPANY_NAME}\n{TOOL_NAME}",
+            font=("Arial", 12, "bold"), 
+            text_color="black"
+        )
+        self.company_label.pack(side="right", padx=20, pady=10)
+
+        # --- 2. MAIN CONTENT ---
+        self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_frame.grid(row=1, column=0, pady=10, sticky="n")
+
+        # Display Selected File Name
+        self.file_label = ctk.CTkLabel(
+            self.main_frame, 
+            text="No Excel File Selected", 
+            text_color="gray", 
+            font=("Arial", 11)
+        )
+        self.file_label.grid(row=0, column=0, pady=(10, 5), padx=20)
+
+        # Upload Excel Button
+        self.btn_upload = ctk.CTkButton(
+            self.main_frame, 
+            text="📁 Upload TestSuite (.xlsx)", 
+            command=self.upload_excel
+        )
+        self.btn_upload.grid(row=1, column=0, pady=8, padx=20)
+
+        # Execute Button (Disabled by default)
+        self.btn_execute = ctk.CTkButton(
+            self.main_frame, 
+            text="▶ Execute Tests", 
+            state="disabled",
+            fg_color="#38a169", 
+            hover_color="#2f855a",
+            command=self.run_async_execute
+        )
+        self.btn_execute.grid(row=2, column=0, pady=8, padx=20)
+
+        # Close Application Button
+        self.btn_close = ctk.CTkButton(
+            self.main_frame, 
+            text="✖ Close App", 
+            fg_color="transparent", 
+            border_width=1, 
+            text_color=("gray10", "#DCE4EE"),
+            command=self.destroy
+        )
+        self.btn_close.grid(row=3, column=0, pady=8, padx=20)
+
+        # --- 3. BOTTOM SECTION ---
+        # Status Label
+        self.status_label = ctk.CTkLabel(self, text="Ready", text_color="gray", font=("Arial", 11))
+        self.status_label.grid(row=2, column=0, pady=(5, 0))
+
+        # Footer
+        self.footer = ctk.CTkLabel(self, text=COPYRIGHT, font=("Arial", 10), text_color="gray")
+        self.footer.grid(row=3, column=0, pady=(0, 5))
+
+        # Progress Bar (At the bottom)
+        self.progress_bar = ctk.CTkProgressBar(self, width=280)
+        self.progress_bar.grid(row=4, column=0, pady=(0, 15))
+        self.progress_bar.set(0)
+
+    # --- TASKS & HANDLERS ---
+    def upload_excel(self):
+        file_selected = filedialog.askopenfilename(
+            title="Select Test Suite Excel Configuration",
+            filetypes=[("Excel Files", "*.xlsx"), ("All Files", "*.*")]
+        )
+        if file_selected:
+            self.excel_path = file_selected
+            filename_only = os.path.basename(self.excel_path)
+            
+            # Truncate visually if file name is too long
+            display_name = (filename_only[:24] + '..') if len(filename_only) > 26 else filename_only
+            self.file_label.configure(text=f"Selected: {display_name}", text_color=("#1a365d", "#90EE90"))
+            
+            # Enable execute button
+            self.btn_execute.configure(state="normal")
+            
+            # Upload Success Popup
+            messagebox.showinfo("Upload Successful", f"Excel file uploaded successfully:\n{filename_only}")
+
+    def run_async_execute(self):
+        if not self.excel_path:
+            messagebox.showwarning("Warning", "Please upload a valid TestSuite.xlsx file first.")
+            return
+
+        # Disable buttons to prevent duplicate triggers
+        self.btn_upload.configure(state="disabled")
+        self.btn_execute.configure(state="disabled")
+        
+        threading.Thread(target=self.execute_task, daemon=True).start()
+
+    def execute_task(self):
+        self.status_label.configure(text="Executing Automated Tests...", text_color="orange")
+        self.progress_bar.set(0.3)  # Indicate execution has kicked off
+
+        # Run Core Test Runner
+        runner = TestRunner(test_suite_excel=self.excel_path)
+        success = runner.start_execution()
+
+        # Update Progress Bar to Complete
+        self.progress_bar.set(1.0)
+
+        # Re-enable interactive buttons
+        self.btn_upload.configure(state="normal")
+        self.btn_execute.configure(state="normal")
+
+        if success:
+            self.status_label.configure(text="Execution Done!", text_color="green")
+            messagebox.showinfo("Execution Done", "All automated test cases finished running successfully!\nHTML Report generated.")
+        else:
+            self.status_label.configure(text="Execution Failed", text_color="red")
+            messagebox.showerror("Execution Failed", "The automated test execution failed or encountered an error.\nPlease review your terminal/file logs.")
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()
