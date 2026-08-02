@@ -3,18 +3,21 @@ import io
 import glob
 import zipfile
 import subprocess
-from flask import Flask, Response, render_template, request, send_file
+from flask import Flask, Response, render_template, request, send_file, send_from_directory
 
 app = Flask(__name__)
 
 UPLOAD_FOLDER = "uploads"
 REPORTS_FOLDER = "reports"
+TEMPLATE_FOLDER = "templates_folder"
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(REPORTS_FOLDER, exist_ok=True)
+os.makedirs(TEMPLATE_FOLDER, exist_ok=True)
 
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 app.config["REPORTS_FOLDER"] = REPORTS_FOLDER
+app.config["TEMPLATE_FOLDER"] = TEMPLATE_FOLDER
 
 
 @app.route("/")
@@ -27,7 +30,6 @@ def run_command():
     """Executes CLI commands streaming output live. Generates sample QAF files for testing."""
     command_type = request.form.get("command", "default")
 
-    # Example CLI command producing dynamic prefix _QAF.html and _QAF.csv files inside 'reports/'
     commands = {
         "process_data": [
             "python3",
@@ -37,7 +39,7 @@ def run_command():
                 "prefix = 'Execution_Report_2026'; "
                 "print('Starting processing...'); time.sleep(1); "
                 "open(f'reports/{prefix}_QAF.html', 'w').write('<html><body><h1>QAF HTML Report</h1></body></html>'); "
-                "open(f'reports/{prefix}_QAF.csv', 'w').write('Metric,Status\nTest1,Pass\nTest2,Pass'); "
+                "open(f'reports/{prefix}_QAF.csv', 'w').write('Metric,Status\\nTest1,Pass\\nTest2,Pass'); "
                 "print(f'Generated: {prefix}_QAF.html and {prefix}_QAF.csv in reports folder'); "
                 "print('Done!')"
             ),
@@ -82,7 +84,6 @@ def download_qaf_reports():
     """Finds dynamic *_QAF.html and *_QAF.csv files in reports/ and bundles them into a ZIP download."""
     reports_dir = app.config["REPORTS_FOLDER"]
     
-    # Locate all files ending with _QAF.html and _QAF.csv
     html_files = glob.glob(os.path.join(reports_dir, "*_QAF.html"))
     csv_files = glob.glob(os.path.join(reports_dir, "*_QAF.csv"))
     
@@ -91,7 +92,6 @@ def download_qaf_reports():
     if not all_qaf_files:
         return "Error: No *_QAF.html or *_QAF.csv files found in reports/ folder.", 404
 
-    # Create an in-memory zip file
     memory_file = io.BytesIO()
     with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
         for file_path in all_qaf_files:
@@ -105,6 +105,28 @@ def download_qaf_reports():
         mimetype="application/zip",
         as_attachment=True,
         download_name="QAF_Reports.zip"
+    )
+
+
+@app.route("/download-template", methods=["GET"])
+def download_template():
+    """Downloads the .xlsx template file located in the template/ folder."""
+    template_dir = app.config["TEMPLATE_FOLDER"]
+    
+    # Locate any .xlsx file in the template directory
+    xlsx_files = glob.glob(os.path.join(template_dir, "*.xlsx"))
+    
+    if not xlsx_files:
+        return "Error: No .xlsx template file found in template/ folder.", 404
+
+    # Download the first matching xlsx template
+    template_path = xlsx_files[0]
+    filename = os.path.basename(template_path)
+    
+    return send_from_directory(
+        template_dir,
+        filename,
+        as_attachment=True
     )
 
 

@@ -24,7 +24,7 @@
             font-family: 'Courier New', Courier, monospace;
             padding: 15px;
             border-radius: 6px;
-            height: 320px;
+            height: 340px;
             overflow-y: auto;
             box-shadow: inset 0 0 10px rgba(0,0,0,0.8);
             white-space: pre-wrap;
@@ -83,8 +83,17 @@
 
                         <hr>
 
+                        <!-- File Management -->
+                        <h6 class="card-subtitle mb-2 text-muted">Templates & Uploads</h6>
+                        
+                        <!-- Download Excel Template Button -->
+                        <div class="mb-3">
+                            <button class="btn btn-outline-success w-100" type="button" onclick="downloadTemplate()">
+                                <i class="fa-solid fa-file-excel me-2"></i>Download Input Template (.xlsx)
+                            </button>
+                        </div>
+
                         <!-- Upload File -->
-                        <h6 class="card-subtitle mb-2 text-muted">File Management</h6>
                         <form id="uploadForm" class="mb-3">
                             <div class="input-group">
                                 <input type="file" id="fileInput" class="form-control" required>
@@ -94,7 +103,10 @@
                             </div>
                         </form>
 
-                        <!-- Download QAF Zip Button -->
+                        <hr>
+
+                        <!-- Download QAF Reports Zip Button -->
+                        <h6 class="card-subtitle mb-2 text-muted">Output Downloads</h6>
                         <div class="d-grid gap-2">
                             <button class="btn btn-outline-primary" type="button" onclick="downloadQAFReports()">
                                 <i class="fa-solid fa-file-zipper me-2"></i>Download QAF Reports (.zip)
@@ -198,6 +210,10 @@
 
         function downloadQAFReports() {
             window.location.href = '/download-qaf';
+        }
+
+        function downloadTemplate() {
+            window.location.href = '/download-template';
         }
     </script>
 </body>
