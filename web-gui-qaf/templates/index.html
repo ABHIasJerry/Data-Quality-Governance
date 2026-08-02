@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CLI Controller - Project Dashboard</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- FontAwesome Icons -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            min-height: 100vh;
+            background-color: #f8f9fa;
+        }
+        .main-content {
+            flex: 1;
+        }
+        .terminal-box {
+            background-color: #1e1e1e;
+            color: #00ff66;
+            font-family: 'Courier New', Courier, monospace;
+            padding: 15px;
+            border-radius: 6px;
+            height: 320px;
+            overflow-y: auto;
+            box-shadow: inset 0 0 10px rgba(0,0,0,0.8);
+            white-space: pre-wrap;
+        }
+        .brand-logo {
+            height: 35px;
+            width: auto;
+            margin-right: 10px;
+        }
+        footer {
+            background-color: #212529;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Header / Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand d-flex align-items-center" href="#">
+                <img src="https://via.placeholder.com/40/0d6efd/ffffff?text=LOGO" alt="Logo" class="brand-logo">
+                <span><strong>Acme Corp</strong> | Data Processing Suite</span>
+            </a>
+            <span class="navbar-text text-white-50">
+                Project: <strong>CLI Operations Center</strong>
+            </span>
+        </div>
+    </nav>
+
+    <!-- Main Body Container -->
+    <div class="container my-4 main-content">
+        <div class="row g-4">
+            
+            <!-- Control Panel -->
+            <div class="col-md-5">
+                <div class="card shadow-sm h-100">
+                    <div class="card-header bg-primary text-white">
+                        <i class="fa-solid fa-sliders me-2"></i><strong>Command Center</strong>
+                    </div>
+                    <div class="card-body">
+                        
+                        <!-- Command Selection & Execution -->
+                        <h6 class="card-subtitle mb-2 text-muted">Execute Tasks</h6>
+                        <div class="mb-3">
+                            <label for="commandSelect" class="form-label">Select Task:</label>
+                            <select id="commandSelect" class="form-select">
+                                <option value="process_data">Run Data Processing (Generates QAF Reports)</option>
+                                <option value="system_info">Check Python Runtime Environment</option>
+                                <option value="custom_script">Run Custom Routine</option>
+                            </select>
+                        </div>
+                        <button id="executeBtn" class="btn btn-success w-100 mb-4" onclick="runCommand()">
+                            <i class="fa-solid fa-play me-2"></i>Execute Command
+                        </button>
+
+                        <hr>
+
+                        <!-- Upload File -->
+                        <h6 class="card-subtitle mb-2 text-muted">File Management</h6>
+                        <form id="uploadForm" class="mb-3">
+                            <div class="input-group">
+                                <input type="file" id="fileInput" class="form-control" required>
+                                <button type="button" class="btn btn-outline-secondary" onclick="uploadFile()">
+                                    <i class="fa-solid fa-upload me-1"></i>Upload
+                                </button>
+                            </div>
+                        </form>
+
+                        <!-- Download QAF Zip Button -->
+                        <div class="d-grid gap-2">
+                            <button class="btn btn-outline-primary" type="button" onclick="downloadQAFReports()">
+                                <i class="fa-solid fa-file-zipper me-2"></i>Download QAF Reports (.zip)
+                            </button>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+
+            <!-- Terminal Output -->
+            <div class="col-md-7">
+                <div class="card shadow-sm h-100">
+                    <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                        <span><i class="fa-solid fa-terminal me-2"></i><strong>Live Terminal Output</strong></span>
+                        <button class="btn btn-sm btn-outline-light" onclick="clearTerminal()">Clear Console</button>
+                    </div>
+                    <div class="card-body bg-dark p-2">
+                        <div id="terminal" class="terminal-box">Output stream ready...
+</div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="text-center text-lg-start mt-auto py-3">
+        <div class="container text-center">
+            <small>&copy; 2026 Acme Corp. All rights reserved. | Enterprise CLI Dashboard Suite v1.0</small>
+        </div>
+    </footer>
+
+    <!-- JavaScript Handlers -->
+    <script>
+        const terminal = document.getElementById('terminal');
+
+        function appendToTerminal(text) {
+            terminal.innerText += text + '\n';
+            terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        function clearTerminal() {
+            terminal.innerText = '';
+        }
+
+        function runCommand() {
+            const selectedCommand = document.getElementById('commandSelect').value;
+            const btn = document.getElementById('executeBtn');
+            btn.disabled = true;
+            appendToTerminal(`\n[INITIATING COMMAND: ${selectedCommand}]`);
+
+            const formData = new FormData();
+            formData.append('command', selectedCommand);
+
+            fetch('/run-command', { method: 'POST', body: formData })
+            .then(response => {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+
+                function readStream() {
+                    reader.read().then(({ done, value }) => {
+                        if (done) {
+                            btn.disabled = false;
+                            return;
+                        }
+                        const text = decoder.decode(value);
+                        const lines = text.split('\n\n');
+                        lines.forEach(line => {
+                            if (line.startsWith('data: ')) {
+                                appendToTerminal(line.replace('data: ', ''));
+                            }
+                        });
+                        readStream();
+                    });
+                }
+                readStream();
+            })
+            .catch(err => {
+                appendToTerminal('[ERROR]: ' + err);
+                btn.disabled = false;
+            });
+        }
+
+        function uploadFile() {
+            const fileInput = document.getElementById('fileInput');
+            if (!fileInput.files[0]) {
+                alert('Please select a file to upload.');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+
+            fetch('/upload', { method: 'POST', body: formData })
+            .then(response => response.text())
+            .then(data => appendToTerminal('[UPLOAD]: ' + data))
+            .catch(err => appendToTerminal('[UPLOAD ERROR]: ' + err));
+        }
+
+        function downloadQAFReports() {
+            window.location.href = '/download-qaf';
+        }
+    </script>
+</body>
+</html>
