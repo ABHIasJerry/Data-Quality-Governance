@@ -95,3 +95,28 @@ if len(high_df) > 0:
         f"were also predicted=1 (out of {len(high_df)} High leads); "
         f"actual={high_actual_rate:.2f}% vs mean pred={high_pred_prob:.2f}%"
     )
+    
+--------------------
+
+import numpy as np
+import pandas as pd
+
+camp_col = catftr[0]
+summary = (
+    X.assign(y=np.asarray(y).ravel())
+    .groupby(camp_col, observed=False)["y"]
+    .agg(n="size", n_pos="sum")
+    .reset_index()
+)
+
+if "encoders" in globals() and camp_col in encoders:
+  le = encoders[camp_col]
+  # Handle integer-encoded values safely
+  idx = summary[camp_col].astype(int)
+  valid = (idx >= 0) & (idx < len(le.classes_))
+  summary["CAMPAIGN_ID_RAW"] = np.where(
+      valid, le.classes_[np.clip(idx, 0, len(le.classes_) - 1)], "UNKNOWN"
+  )
+  summary = summary[["CAMPAIGN_ID_RAW", camp_col, "n", "n_pos"]]
+
+print(summary.to_string(index=False))
