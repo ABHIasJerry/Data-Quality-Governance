@@ -1,22 +1,28 @@
 import numpy as np
 import pandas as pd
 
-# 1. Normalize column names (handles OPP_IS_WON / OPP_IS_CLOSED casing differences)
+# 1. Resolve OPP_ISWON and OPP_ISCLOSED directly (with case-insensitive fallback)
 df_eval = df_new.copy()
-col_map = {c.lower(): c for c in df_eval.columns}
-won_col = col_map["opp_is_won"]
-closed_col = col_map["opp_is_closed"]
+col_map = {c.lower().strip(): c for c in df_eval.columns}
+won_col = "OPP_ISWON" if "OPP_ISWON" in df_eval.columns else col_map.get("opp_iswon")
+closed_col = "OPP_ISCLOSED" if "OPP_ISCLOSED" in df_eval.columns else col_map.get("opp_isclosed")
+
+if not won_col or not closed_col:
+    raise KeyError(
+        f"Missing OPP_ISWON/OPP_ISCLOSED. Matching cols: "
+        f"{[c for c in df_eval.columns if any(k in c.lower() for k in ('opp', 'won', 'closed'))]}"
+    )
 
 
 def to_bool_mask(series):
-  if series.dtype == bool:
-    return series
-  return (
-      series.astype(str)
-      .str.strip()
-      .str.lower()
-      .isin({"1", "1.0", "true", "t", "yes", "y"})
-  )
+    if series.dtype == bool:
+        return series
+    return (
+        series.astype(str)
+        .str.strip()
+        .str.lower()
+        .isin({"1", "1.0", "true", "t", "yes", "y"})
+    )
 
 
 # Deal is won and successfully closed only when BOTH are true
@@ -26,6 +32,7 @@ df_eval["ACTUAL_WON_CLOSED"] = (
 
 # 2. Bucket-level summary: total leads, predicted conversions, actual won+closed, actual rate, mean predicted prob
 bucket_order = ["High", "Medium", "Low", "Unknown"]
+present_buckets = [b for b in bucket_order if b in df_eval["LEAD_BUCKET"].dropna().unique()]
 bucket_summary = (
     df_eval.groupby("LEAD_BUCKET", dropna=False)
     .agg(
@@ -36,7 +43,7 @@ bucket_summary = (
         Mean_Predicted_Prob=("PROBABILITY_OF_CONVERSION", "mean"),
         Median_Predicted_Prob=("PROBABILITY_OF_CONVERSION", "median"),
     )
-    .reindex([b for b in bucket_order if b in df_eval["LEAD_BUCKET"].unique()])
+    .reindex(present_buckets)
 )
 
 total_actual_wins = df_eval["ACTUAL_WON_CLOSED"].sum()
@@ -45,15 +52,10 @@ bucket_summary["Share_of_Actual_Wins_%"] = np.where(
     bucket_summary["Actual_Won_Closed"] / total_actual_wins * 100,
     0.0,
 )
-bucket_summary["Actual_Conversion_Rate_%"] = (
-    bucket_summary["Actual_Conversion_Rate"] * 100
-)
-bucket_summary["Mean_Predicted_Prob_%"] = (
-    bucket_summary["Mean_Predicted_Prob"] * 100
-)
+bucket_summary["Actual_Conversion_Rate_%"] = bucket_summary["Actual_Conversion_Rate"] * 100
+bucket_summary["Mean_Predicted_Prob_%"] = bucket_summary["Mean_Predicted_Prob"] * 100
 bucket_summary["Calibration_Gap_pp"] = (
-    bucket_summary["Mean_Predicted_Prob_%"]
-    - bucket_summary["Actual_Conversion_Rate_%"]
+    bucket_summary["Mean_Predicted_Prob_%"] - bucket_summary["Actual_Conversion_Rate_%"]
 )
 
 display_cols = [
@@ -82,17 +84,14 @@ print(ct.to_string())
 # 4. Convincing "High" bucket check (true positives & win rate inside High)
 high_df = df_eval[df_eval["LEAD_BUCKET"] == "High"]
 if len(high_df) > 0:
-  high_convincing_wins = int(
-      (
-          (high_df["PREDICTED_CONVERSION"] == 1)
-          & (high_df["ACTUAL_WON_CLOSED"] == 1)
-      ).sum()
-  )
-  high_total_wins = int(high_df["ACTUAL_WON_CLOSED"].sum())
-  high_actual_rate = high_df["ACTUAL_WON_CLOSED"].mean() * 100
-  high_pred_prob = high_df["PROBABILITY_OF_CONVERSION"].mean() * 100
-  print(
-      f"\nHigh bucket summary: {high_convincing_wins}/{high_total_wins} actual"
-      f" won+closed were also predicted=1 (out of {len(high_df)} High leads);"
-      f" actual={high_actual_rate:.2f}% vs mean pred={high_pred_prob:.2f}%"
-  )
+    high_convincing_wins = int(
+        ((high_df["PREDICTED_CONVERSION"] == 1) & (high_df["ACTUAL_WON_CLOSED"] == 1)).sum()
+    )
+    high_total_wins = int(high_df["ACTUAL_WON_CLOSED"].sum())
+    high_actual_rate = high_df["ACTUAL_WON_CLOSED"].mean() * 100
+    high_pred_prob = high_df["PROBABILITY_OF_CONVERSION"].mean() * 100
+    print(
+        f"\nHigh bucket summary: {high_convincing_wins}/{high_total_wins} actual won+closed "
+        f"were also predicted=1 (out of {len(high_df)} High leads); "
+        f"actual={high_actual_rate:.2f}% vs mean pred={high_pred_prob:.2f}%"
+    )
