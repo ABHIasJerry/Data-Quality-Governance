@@ -485,3 +485,65 @@ print(
 )
 print("\nLead Bucket Distribution:")
 print(df_new["LEAD_BUCKET"].value_counts())
+
+------------------------
+
+import joblib
+import numpy as np
+import pandas as pd
+from catboost import Pool
+
+model_loaded = model
+df_new = pd.read_csv("HVAC_Finaldf.csv")
+
+feature_cols = model_loaded.feature_names_
+cat_idx = model_loaded.get_cat_feature_indices()
+cat_cols = [feature_cols[i] for i in cat_idx]
+X_new = df_new[feature_cols].copy()
+
+for col in cat_cols:
+  X_new[col] = X_new[col].where(X_new[col].notna(), "MISSING").astype(str)
+
+proba = model_loaded.predict_proba(Pool(X_new, cat_features=cat_idx))[:, 1]
+
+df_new["PROBABILITY_OF_CONVERSION"] = proba
+threshold = thres
+df_new["PREDICTED_CONVERSION"] = (
+    df_new["PROBABILITY_OF_CONVERSION"] >= threshold
+).astype(int)
+
+# Simple bucket cutoffs derived from training base win rate (~21-22%)
+base_rate = float(np.mean(y_train))
+low_hi = round(np.clip(base_rate * 1.15, 0.15, 0.35), 2)
+mid_hi = round(np.clip(base_rate * 2.50, low_hi + 0.15, 0.75), 2)
+
+BUCKETS = [
+    ("Low", 0.00, low_hi),
+    ("Medium", low_hi, mid_hi),
+    ("High", mid_hi, 1.00),
+]
+
+df_new["LEAD_BUCKET"] = np.select(
+    [
+        df_new["PROBABILITY_OF_CONVERSION"] <= low_hi,
+        df_new["PROBABILITY_OF_CONVERSION"] <= mid_hi,
+        df_new["PROBABILITY_OF_CONVERSION"] > mid_hi,
+    ],
+    ["Low", "Medium", "High"],
+    default="Unknown",
+)
+
+print("BUCKETS:", BUCKETS)
+display(
+    df_new[
+        ["PROBABILITY_OF_CONVERSION", "PREDICTED_CONVERSION", "LEAD_BUCKET"]
+    ].head(20)
+)
+print("Total records:", len(df_new))
+print("Predicted conversions:", df_new["PREDICTED_CONVERSION"].sum())
+print(
+    "Average conversion probability:",
+    round(df_new["PROBABILITY_OF_CONVERSION"].mean(), 4),
+)
+print("\nLead Bucket Distribution:")
+print(df_new["LEAD_BUCKET"].value_counts())
