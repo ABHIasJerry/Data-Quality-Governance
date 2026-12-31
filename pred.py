@@ -269,7 +269,49 @@ artifact = {
 }
 joblib.dump(artifact, "model/hvac_catboost_model_v2.joblib")
 
+------------------------------
 
+from sklearn.metrics import brier_score_loss, log_loss
+from sklearn.model_selection import train_test_split
+
+# 1. Carve an early-stopping split from X_train ONLY (keep X_test untouched)
+X_fit, X_es, y_fit, y_es = train_test_split(
+    X_train, y_train, test_size=0.15, random_state=42, stratify=y_train
+)
+
+model = CatBoostClassifier(
+    iterations=1200,
+    learning_rate=0.03,
+    verbose=False,
+    random_seed=42,
+    l2_leaf_reg=5,
+    depth=4,
+    cat_features=catftr,
+    loss_function="Logloss",
+    eval_metric="Logloss",
+    od_type="Iter",
+    od_wait=150,
+    train_dir="/tmp/catboost_info",
+)
+
+model.fit(
+    Pool(X_fit, y_fit, cat_features=catftr),
+    eval_set=Pool(X_es, y_es, cat_features=catftr),
+    use_best_model=True,
+)
+
+# 2. Unbiased evaluation on X_test (raw + calibrated)
+raw_test_proba = model.predict_proba(Pool(X_test, cat_features=catftr))[:, 1]
+cal_test_proba = apply_calibrator(
+    cv_info["calibrator"], raw_test_proba, method=cv_info.get("cal_method", "sigmoid")
+)
+
+print(f"Raw  Test Logloss: {log_loss(y_test, raw_test_proba):.4f} | Brier: {brier_score_loss(y_test, raw_test_proba):.4f}")
+print(f"Cal  Test Logloss: {log_loss(y_test, cal_test_proba):.4f} | Brier: {brier_score_loss(y_test, cal_test_proba):.4f}")
+
+# 3. Check thresholded metrics strictly on X_test
+test_pred_bin = (cal_test_proba >= cv_info["threshold"]).astype(int)
+print(get_metrics(y_test, test_pred_bin, cal_test_proba))
 
 
 
