@@ -120,3 +120,156 @@ if "encoders" in globals() and camp_col in encoders:
   summary = summary[["CAMPAIGN_ID_RAW", camp_col, "n", "n_pos"]]
 
 print(summary.to_string(index=False))
+
+-------------------------------
+
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.isotonic import IsotonicRegression
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, log_loss
+from sklearn.model_selection import StratifiedKFold
+from sklearn.calibration import calibration_curve
+
+
+def _clip_probs(probs, eps=1e-6):
+    p = np.asarray(probs, dtype=float).ravel()
+    return np.clip(p, eps, 1.0 - eps)
+
+
+def fit_calibrator(y_true, probs, method="sigmoid"):
+    """Fit post-hoc probability calibrator on OOF or held-out calibration predictions."""
+    y = np.asarray(y_true, dtype=int).ravel()
+    p = _clip_probs(probs)
+
+    if method == "isotonic":
+        cal = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
+        cal.fit(p, y)
+        return cal
+
+    if method == "sigmoid":
+        logits = np.log(p / (1.0 - p)).reshape(-1, 1)
+        cal = LogisticRegression(C=1.0, solver="lbfgs")
+        cal.fit(logits, y)
+        return cal
+
+    raise ValueError(f"Unsupported calibration method: {method}")
+
+
+def apply_calibrator(calibrator, probs, method="sigmoid"):
+    """Apply a fitted calibrator to raw positive-class probabilities."""
+    if calibrator is None:
+        return np.asarray(probs, dtype=float).ravel()
+
+    p = _clip_probs(probs)
+    if method == "isotonic":
+        return np.clip(calibrator.transform(p), 0.0, 1.0)
+
+    if method == "sigmoid":
+        logits = np.log(p / (1.0 - p)).reshape(-1, 1)
+        return calibrator.predict_proba(logits)[:, 1]
+
+    raise ValueError(f"Unsupported calibration method: {method}")
+
+
+def compute_oof_calibrator(
+    X_train,
+    y_train,
+    catftr,
+    model_params,
+    method="sigmoid",
+    n_splits=5,
+    random_state=42,
+):
+    """
+    Generate leak-free OOF probabilities for the final CatBoost config and fit
+    a calibrator on those OOF predictions.
+    """
+    from catboost import CatBoostClassifier, Pool
+
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    oof_raw = np.zeros(len(y_train), dtype=float)
+    y_arr = np.asarray(y_train, dtype=int)
+
+    for fold, (tr_idx, va_idx) in enumerate(skf.split(X_train, y_arr), 1):
+        X_tr, y_tr = X_train.iloc[tr_idx], y_arr[tr_idx]
+        X_va, y_va = X_train.iloc[va_idx], y_arr[va_idx]
+
+        params = dict(model_params)
+        params["random_seed"] = random_state + fold
+
+        m = CatBoostClassifier(**params)
+        m.fit(
+            Pool(X_tr, y_tr, cat_features=catftr),
+            eval_set=Pool(X_va, y_va, cat_features=catftr),
+            use_best_model=True,
+        )
+        oof_raw[va_idx] = m.predict_proba(Pool(X_va, cat_features=catftr))[:, 1]
+
+    calibrator = fit_calibrator(y_arr, oof_raw, method=method)
+    oof_cal = apply_calibrator(calibrator, oof_raw, method=method)
+
+    print(f"OOF Raw  LogLoss: {log_loss(y_arr, oof_raw):.4f} | Brier: {brier_score_loss(y_arr, oof_raw):.4f}")
+    print(f"OOF Cal  LogLoss: {log_loss(y_arr, oof_cal):.4f} | Brier: {brier_score_loss(y_arr, oof_cal):.4f}")
+    return calibrator, oof_raw, oof_cal
+
+
+def ece_score(y_true, probs, n_bins=10):
+    y = np.asarray(y_true, dtype=int)
+    p = np.asarray(probs, dtype=float)
+    df_c = pd.DataFrame({"y": y, "p": p})
+    df_c["bin"] = pd.qcut(df_c["p"], q=n_bins, duplicates="drop")
+    grp = df_c.groupby("bin", observed=False).agg(
+        n=("y", "size"),-
+        mean_pred=("p", "mean"),
+        actual_rate=("y", "mean"),
+    )
+    return float(((grp["n"] / len(df_c)) * (grp["mean_pred"] - grp["actual_rate"]).abs()).sum())
+    
+--------------------------
+
+# 1. Match the params from your final CatBoost model (Cell 52)
+final_params = {
+    "iterations": 1000,
+    "learning_rate": 0.03,
+    "verbose": False,
+    "l2_leaf_reg": 5,
+    "class_weights": [1, 1],
+    "depth": 4,
+    "cat_features": catftr,
+    "loss_function": "Logloss",
+    "eval_metric": "Logloss",
+    "od_type": "Iter",
+    "od_wait": 150,
+    "train_dir": "/tmp/catboost_info",
+}
+
+# 2. Fit calibrator on OOF predictions of X_train (no test leakage)
+cal_method = "sigmoid"  # switch to "isotonic" only if you have large, dense OOF bins
+calibrator, oof_raw, oof_cal = compute_oof_calibrator(
+    X_train, y_train, catftr, final_params, method=cal_method, n_splits=5
+)
+
+# 3. Score untouched X_test with raw vs calibrated probabilities
+raw_test_proba = model.predict_proba(Pool(X_test, cat_features=catftr))[:, 1]
+cal_test_proba = apply_calibrator(calibrator, raw_test_proba, method=cal_method)
+
+print(f"Test ECE  raw={ece_score(y_test, raw_test_proba):.4f} -> cal={ece_score(y_test, cal_test_proba):.4f}")
+print(f"Test Brier raw={brier_score_loss(y_test, raw_test_proba):.4f} -> cal={brier_score_loss(y_test, cal_test_proba):.4f}")
+
+# 4. Save model + calibrator together (replaces bare joblib.dump(model, ...))
+artifact = {
+    "model": model,
+    "calibrator": calibrator,
+    "cal_method": cal_method,
+    "features": list(X_test.columns),
+    "cat_features": list(catftr),
+    "threshold": float(thres),
+}
+joblib.dump(artifact, "model/hvac_catboost_model_v2.joblib")
+
+
+
+
+
