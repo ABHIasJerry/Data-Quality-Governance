@@ -312,6 +312,25 @@ print(f"Cal  Test Logloss: {log_loss(y_test, cal_test_proba):.4f} | Brier: {brie
 # 3. Check thresholded metrics strictly on X_test
 test_pred_bin = (cal_test_proba >= cv_info["threshold"]).astype(int)
 print(get_metrics(y_test, test_pred_bin, cal_test_proba))
+----------------
 
+cal_method = cv_info.get("cal_method", "sigmoid")
+calibrator = cv_info.get("calibrator")
 
+if calibrator is None:
+  es_raw_proba = model.predict_proba(Pool(X_es, cat_features=catftr))[:, 1]
+  calibrator = fit_calibrator(y_es, es_raw_proba, method=cal_method)
+  cv_info["calibrator"] = calibrator
+  cv_info["cal_method"] = cal_method
 
+raw_test_proba = model.predict_proba(Pool(X_test, cat_features=catftr))[:, 1]
+cal_test_proba = apply_calibrator(calibrator, raw_test_proba, method=cal_method)
+
+print(
+    f"Raw  Test Logloss: {log_loss(y_test, raw_test_proba):.4f} | Brier:"
+    f" {brier_score_loss(y_test, raw_test_proba):.4f}"
+)
+print(
+    f"Cal  Test Logloss: {log_loss(y_test, cal_test_proba):.4f} | Brier:"
+    f" {brier_score_loss(y_test, cal_test_proba):.4f}"
+)
