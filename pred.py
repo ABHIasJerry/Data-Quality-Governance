@@ -334,3 +334,154 @@ print(
     f"Cal  Test Logloss: {log_loss(y_test, cal_test_proba):.4f} | Brier:"
     f" {brier_score_loss(y_test, cal_test_proba):.4f}"
 )
+
+---------------------------------
+
+import joblib
+import numpy as np
+import pandas as pd
+from catboost import Pool
+
+# # model_loaded = joblib.load("model/hvac_catboost_model_v2.joblib")
+model_loaded = model
+df_new = pd.read_csv("HVAC_Finaldf.csv")
+
+feature_cols = model_loaded.feature_names_
+cat_idx = model_loaded.get_cat_feature_indices()
+cat_cols = [feature_cols[i] for i in cat_idx]
+X_new = df_new[feature_cols].copy()
+
+for col in cat_cols:
+  X_new[col] = X_new[col].where(X_new[col].notna(), "MISSING").astype(str)
+
+pool_new = Pool(X_new, cat_features=cat_idx)
+proba = model_loaded.predict_proba(pool_new)[:, 1]
+
+print(
+    "Tree Count:",
+    getattr(model_loaded, "tree_count_", model_loaded.get_best_iteration()),
+)
+print("Unique probas:", pd.Series(proba).nunique())
+print("Prob Summary:", np.quantile(proba, [0, 0.25, 0.5, 0.75, 0.9, 1.0]).round(4))
+
+df_new["PROBABILITY_OF_CONVERSION"] = proba
+threshold = thres  # Set CV tuned threshold
+df_new["PREDICTED_CONVERSION"] = (
+    df_new["PROBABILITY_OF_CONVERSION"] >= threshold
+).astype(int)
+
+
+def select_buckets_from_training(
+    y_train_ref,
+    train_probs_ref,
+    mode="balanced",
+    high_target_share=0.12,
+    mid_floor_mult=1.15,
+    high_floor_mult=2.25,
+    cv_threshold=None,
+    round_step=0.05,
+):
+  y = np.asarray(y_train_ref, dtype=int).ravel()
+  p = np.asarray(train_probs_ref, dtype=float).ravel()
+  mask = np.isfinite(p) & np.isin(y, [0, 1])
+  y, p = y[mask], p[mask]
+
+  base_rate = float(y.mean())
+  raw_low_hi = np.clip(base_rate * mid_floor_mult, 0.10, 0.45)
+  raw_mid_hi = np.clip(base_rate * high_floor_mult, raw_low_hi + 0.15, 0.85)
+
+  if mode == "conservative":
+    q_high = float(np.quantile(p, 1.0 - high_target_share))
+    raw_mid_hi = float(
+        np.clip(max(q_high, base_rate * 2.5), raw_low_hi + 0.15, 0.85)
+    )
+    raw_low_hi = float(
+        np.clip(
+            max(raw_low_hi, np.quantile(p, 0.50)), 0.10, raw_mid_hi - 0.15
+        )
+    )
+  elif (
+      mode == "balanced"
+      and cv_threshold is not None
+      and 0.15 <= cv_threshold <= 0.80
+  ):
+    raw_mid_hi = float(
+        np.clip(
+            0.7 * raw_mid_hi + 0.3 * cv_threshold, raw_low_hi + 0.15, 0.85
+        )
+    )
+
+  def snap(val):
+    return float(np.clip(np.round(val / round_step) * round_step, 0.05, 0.95))
+
+  low_hi = snap(raw_low_hi)
+  mid_hi = snap(raw_mid_hi)
+  if mid_hi <= low_hi + round_step:
+    mid_hi = float(np.clip(low_hi + 2 * round_step, 0.10, 0.95))
+
+  return [
+      ("Low", 0.00, low_hi),
+      ("Medium", low_hi, mid_hi),
+      ("High", mid_hi, 1.00),
+  ]
+
+
+# Resolve reference training labels & probabilities (OOF calibrated preferred, fallback to raw/eval)
+if "oof_cal" in globals() and len(oof_cal) == len(y_train):
+  ref_probs = oof_cal
+elif "y_train_pred_proba" in globals() and len(y_train_pred_proba) == len(
+    y_train
+):
+  ref_probs = y_train_pred_proba
+else:
+  ref_probs = model_loaded.predict_proba(
+      Pool(X_train, cat_features=catftr)
+  )[:, 1]
+
+BUCKET_MODE = "balanced"  # or "conservative"
+if BUCKET_MODE == "conservative":
+  BUCKETS = select_buckets_from_training(
+      y_train, ref_probs, mode="conservative", high_target_share=0.12
+  )
+else:
+  BUCKETS = select_buckets_from_training(
+      y_train, ref_probs, mode="balanced", cv_threshold=threshold
+  )
+
+low_label, _, low_hi = BUCKETS[0]
+mid_label, _, mid_hi = BUCKETS[1]
+high_label, _, _ = BUCKETS[2]
+
+df_new["LEAD_BUCKET"] = np.select(
+    [
+        df_new["PROBABILITY_OF_CONVERSION"] <= low_hi,
+        df_new["PROBABILITY_OF_CONVERSION"] <= mid_hi,
+        df_new["PROBABILITY_OF_CONVERSION"] > mid_hi,
+    ],
+    [
+        low_label,
+        mid_label,
+        high_label,
+    ],
+    default="Unknown",
+)
+
+print("Selected BUCKETS:", BUCKETS)
+
+# Display predictions
+display(
+    df_new[
+        ["PROBABILITY_OF_CONVERSION", "PREDICTED_CONVERSION", "LEAD_BUCKET"]
+    ].head(20)
+)
+
+# df_new.to_csv("HVAC_NEW_PREDICTIONS.csv", index=False)
+print("Predictions generated successfully!")
+print("Total records:", len(df_new))
+print("Predicted conversions:", df_new["PREDICTED_CONVERSION"].sum())
+print(
+    "Average conversion probability:",
+    round(df_new["PROBABILITY_OF_CONVERSION"].mean(), 4),
+)
+print("\nLead Bucket Distribution:")
+print(df_new["LEAD_BUCKET"].value_counts())
